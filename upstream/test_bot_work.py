@@ -644,6 +644,42 @@ def test_one_bot_asks_another_and_the_answer_comes_back(coordinated: Run) -> Non
 
 
 @pytest.fixture(scope="module")
+def asked_elsewhere(tmp_path_factory: pytest.TempPathFactory) -> Run:
+    # Any of the bot's own chats may ask another bot for the user (cori,
+    # 2026-12-20): from a chat that isn't the Bot Chat, the ask still reaches
+    # the other bot's Bot Chat, and its answer comes back to the asking chat.
+    # The second bot's Bot Chat takes a turn first, as in the run above: its
+    # plugin learns its Bot Chat from one, and without it the ask is
+    # rightfully refused with "no Bot Chat yet".
+    script = [("second", "chat", "PLEASE START a workstream", "COORDINATOR-SAW"),
+              ("launch", "other", "PLEASE ASK the second bot", "ANSWER-SEEN")]
+    return _run_dashboard(tmp_path_factory.mktemp("bot-work-ask-elsewhere"), "", script)
+
+
+def test_an_ordinary_chat_asks_another_bot_and_its_answer_comes_back(asked_elsewhere: Run) -> None:
+    asked = [row for row in _work_store().Store(asked_elsewhere.profile_home("launch")).list(include_closed=True)
+             if row.kind == "ask_out"]
+    took = [row for row in _work_store().Store(asked_elsewhere.profile_home("second")).list(include_closed=True)
+            if row.kind == "ask_in"]
+    assert len(asked) == 1 and len(took) == 1, (asked, took)
+    assert asked[0].ask_id == took[0].ask_id
+    assert asked[0].status == "done" and asked[0].last_result == "ANSWER-FROM-second", asked[0]
+    other = next(s for s in asked_elsewhere.sessions("launch") if s.get("title") == "Another chat launch")
+    assert asked[0].reply_to == {"to": "coordinator", "session": other["id"]}, asked[0]
+    # The ask reached the second bot's Bot Chat as a hidden turn; the answer
+    # came back into the chat that asked, also hidden — never the Bot Chat.
+    theirs = asked_elsewhere.messages("second", asked_elsewhere.stored["second"])
+    asks = [m for m in theirs if m.get("role") == "user" and "asks you" in (m.get("content") or "")]
+    assert asks and all(m.get("display_kind") == "hidden" for m in asks if "display_kind" in m), theirs
+    assert any(t.startswith("ANSWER-SEEN") for t in asked_elsewhere.completions(asked_elsewhere.others["launch"]))
+    mine = asked_elsewhere.messages("launch", other["id"])
+    answers = [m for m in mine if m.get("role") == "user" and "answered your ask" in (m.get("content") or "")]
+    assert answers and "ANSWER-FROM-second" in answers[0]["content"]
+    bot_chat = asked_elsewhere.messages("launch", asked_elsewhere.stored["launch"])
+    assert not any("answered your ask" in (m.get("content") or "") for m in bot_chat if m.get("role") == "user")
+
+
+@pytest.fixture(scope="module")
 def isolated(tmp_path_factory: pytest.TempPathFactory) -> Run:
     script = [(profile, "chat", "PLEASE START a workstream", "COORDINATOR-SAW") for profile in PROFILES]
     return _run_dashboard(tmp_path_factory.mktemp("bot-work-isolated"), "host", script)
