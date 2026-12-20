@@ -517,10 +517,11 @@ def _target(home: Path, args: dict) -> tuple[Optional[tuple[str, Path, str, str]
     return (profile, target_home, target_name, target_chat), None
 
 
-def refuse_ask(home: Path, chat: str) -> dict:
-    """``work_ask`` from an ordinary chat: not supported there, and the
-    refusal names what is (a one-way work_tell handoff when this chat may
-    hand one off; otherwise the user's action)."""
+def screen_ask(home: Path, chat: str) -> Optional[dict]:
+    """The screens any of the bot's chats must pass to ask another bot: a chat
+    it asks from, no delegated child, no forwarded peer message, no shared
+    platform, a turn the user started — in this order, with these words. The
+    refusal, or None when the chat may ask."""
     wt = _wt()
     chat = str(chat or "").strip()
     if not chat:
@@ -537,7 +538,14 @@ def refuse_ask(home: Path, chat: str) -> dict:
     if not work_coord.user_wrote(home, chat):
         return _refuse("not_bot_chat", "Nothing was asked: only what the user asks here in their own words can reach "
                                        "another bot, and the user didn't start this turn. Ask the user.")
-    return _refuse("not_bot_chat", wt.NOT_BOT_CHAT + wt.NOT_BOT_CHAT_HANDOFF)
+    return None
+
+
+def refuse_ask(home: Path, chat: str) -> dict:
+    """``work_ask`` from an ordinary chat, refused: the screens first, then the
+    note naming what is possible instead (a one-way work_tell handoff from a
+    chat that may hand one off; otherwise the user's action in the Bot Chat)."""
+    return screen_ask(home, chat) or _refuse("not_bot_chat", _wt().NOT_BOT_CHAT + _wt().NOT_BOT_CHAT_HANDOFF)
 
 
 def tell(home: Path, args: dict, chat: str) -> dict:

@@ -11318,13 +11318,48 @@ def test_a_handoff_to_another_hermes_or_no_bot_chat_says_what_can_be_done(bots, 
     assert hermes.named("prompt.submit") == []
 
 
-def test_an_ordinary_chats_work_ask_names_work_tell_not_an_absent_tool(bots, hermes, monkeypatch):
+def test_screen_ask_holds_the_screens_and_refuse_ask_adds_the_old_note(bots, hermes, monkeypatch):
+    """screen_ask is the screens alone (None when they pass); refuse_ask adds
+    the Bot-Chat note after them, unchanged, for any caller that still refuses."""
     handoff_notes(monkeypatch)
-    asked = call("work_ask", {"bot": "nahida", "text": "?"}, session_id=OTHER_CHAT)
-    assert asked["error"] == "not_bot_chat"
-    assert asked["note"] == work.NOT_BOT_CHAT + work.NOT_BOT_CHAT_HANDOFF
-    assert "work_tell" in asked["note"] and "message_agent" not in asked["note"]
-    assert hermes.named("prompt.submit") == []
+    assert handoff.screen_ask(bots["hermes"], OTHER_CHAT) is None
+    refused = handoff.refuse_ask(bots["hermes"], OTHER_CHAT)
+    assert refused["error"] == "not_bot_chat"
+    assert refused["note"] == work.NOT_BOT_CHAT + work.NOT_BOT_CHAT_HANDOFF
+    assert "work_tell" in refused["note"] and "message_agent" not in refused["note"]
+    assert hermes.named("prompt.submit") == [] and store_mod.Store(bots["hermes"]).get("A1") is None
+
+
+def test_an_ordinary_chat_that_passes_the_screens_asks_another_bot(bots, hermes, monkeypatch):
+    """Any of the bot's own chats may ask another bot for the user (cori,
+    2026-12-20): the ask is the Bot Chat's machine, with this chat as the
+    answer's return route."""
+    asked = call("work_ask", {"bot": "nahida", "text": "What's the capital of Sumeru?"}, session_id=OTHER_CHAT)
+    assert asked["ok"] and asked["ref"] == "A1" and asked["bot"] == "Nahida" and asked["status"] == "waiting", asked
+    assert "Asked Nahida (A1)" in asked["note"] and "answer comes back to you" in asked["note"]
+    mine = store_mod.Store(bots["hermes"]).get("A1")
+    theirs = store_mod.Store(bots["nahida"]).get("A1")
+    assert (mine.kind, mine.status) == ("ask_out", "waiting")
+    assert theirs.kind == "ask_in" and theirs.ask_id == mine.ask_id and theirs.status == "running"
+    assert mine.reply_to == {"to": "coordinator", "session": OTHER_CHAT}
+    assert mine.coordinator == OTHER_CHAT and theirs.coordinator == NAHIDA_CHAT
+    # The wake is queued in the asked bot's Bot Chat, nowhere of the asker's.
+    work.flush_wakes()
+    (wake,) = submitted_to(hermes, NAHIDA_CHAT)
+    assert "Furina asks you" in wake["text"] and "capital of Sumeru" in wake["text"]
+    assert submitted_to(hermes, BOT_CHAT) == [] and submitted_to(hermes, OTHER_CHAT) == []
+    hermes.calls.clear()
+    # The asked bot's answer comes back to the chat that asked, not the Bot Chat.
+    as_bot(monkeypatch, bots, "nahida")
+    answered = call("work_reply", {"ref": "A1", "text": "Sumeru City."}, session_id=NAHIDA_CHAT)
+    assert answered["ok"] and answered["status"] == "done", answered
+    assert store_mod.Store(bots["nahida"]).get("A1").status == "done"
+    mine = store_mod.Store(bots["hermes"]).get("A1")
+    assert mine.status == "done" and mine.last_result == "Sumeru City."
+    work.flush_wakes()
+    (back,) = submitted_to(hermes, OTHER_CHAT)
+    assert "Nahida answered your ask" in back["text"] and "Sumeru City." in back["text"]
+    assert submitted_to(hermes, BOT_CHAT) == []
 
 
 def test_an_ordinary_chats_work_ask_keeps_the_handoff_boundaries(bots, hermes, monkeypatch):
